@@ -7,6 +7,7 @@ from queue import SimpleQueue
 
 from opsix_native import OSC, V, at, export_program, pack, split, fields
 import opsix_usb as usb
+from opsix_designs import DESIGNS, PROCESSORS
 
 VOICE = "|Current Performance|Object|Tracks|0|Object|Program|Patches|0|Object|Voice"
 OP = VOICE + "|Oscillator|OPE"
@@ -23,16 +24,38 @@ def bindings(model):
         result[cc + 1] = op(n, "Effect Operator|Comb Filter|Feedback", "29.7.2")
     for n in (1, 2):
         result[19 + n] = op(n, "ADSR|Decay Time", "2.2")
-    result[22] = {
-        "Glass Tendons": op(5, "Wave Folder|Gain", "25.4"),
-        "Hollow Meteor": op(5, "Effect Operator|Short Delay|Time", "29.6.1"),
-        "Chitin Drum": op(5, "Effect Operator|Drive|Drive", "29.9.1"),
-    }[model]
+    result[22] = (
+        {}
+        if model in DESIGNS
+        else {
+            "Glass Tendons": op(5, "Wave Folder|Gain", "25.4"),
+            "Hollow Meteor": op(5, "Effect Operator|Short Delay|Time", "29.6.1"),
+            "Chitin Drum": op(5, "Effect Operator|Drive|Drive", "29.9.1"),
+        }[model]
+    )
     for n in (3, 4):
         result[20 + n] = op(n, "pitch|Pitch|Tune|2|Intensity", "21.8.3.2.1:3.2")
     result[25] = op(6, "Output Level|1|Intensity", "15.2.1:2.2")
     result[74] = (VOICE + "|Filter|Object|Frequency", V + ".4.12.1.2")
     result[71] = (VOICE + "|Filter|Object|Resonance", V + ".4.12.1.3")
+    if model in DESIGNS:
+        d = DESIGNS[model]
+        for cc, (_, label, field) in zip((22, 26), PROCESSORS[d.processor][2:]):
+            result[cc] = op(5, label, field)
+        result[27] = op(1, "ADSR|Attack Time", "2.1")
+        result[28] = op(1, "ADSR|Sustain Level", "2.3")
+        if d.waves[1][0] is None:
+            result[29] = op(2, "Effect Operator|Comb Filter|Frequency", "29.7.1")
+            result[30] = op(2, "Effect Operator|Comb Filter|Feedback", "29.7.2")
+        else:
+            result[29] = op(2, "pitch|Fine Ratio", "21.3")
+            result[30] = op(2, "FM|Feedback", "27.1")
+        result[31] = op(5 if d.processor == "Ring" else 4, "pitch|Fine Ratio", "21.3")
+        for i, (src, dst, _) in enumerate(d.sends):
+            result[41 + i] = (
+                VOICE + f"|Oscillator|User Algorithm|Operator{dst}|Operator{src}",
+                OSC + f".4.1:{dst}.{src + 1}",
+            )
     return result
 
 

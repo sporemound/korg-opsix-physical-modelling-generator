@@ -42,7 +42,7 @@ class Simulator:
 
 with tempfile.TemporaryDirectory() as folder, patch.object(u, "BASE", Path(folder)):
     bank = sorted(Path("Comb Atlas Native").glob("*.op6program"))
-    assert len(bank) == 18
+    assert len(bank) == 54
     for f in bank:
         sim = Simulator(bank[-1].read_bytes())
         assert "Verified" in u.load_edit(sim, f.read_bytes())
@@ -66,5 +66,5 @@ with tempfile.TemporaryDirectory() as folder, patch.object(u, "BASE", Path(folde
     assert sim.commits == 1
     assert next((Path(folder) / "USB Backups").glob("*.op6program")).read_bytes() == old
     print(
-        "18 edit loads, mismatch detection, failed preview, backup and single-slot simulation passed"
+        "54 edit loads, mismatch detection, failed preview, backup and single-slot simulation passed"
     )

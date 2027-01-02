@@ -228,7 +228,7 @@ def compare(expected, actual):
         op = OSC + f".1:{i}."
         for tag in ["19", "22", "30"]:
             check(op + tag)
-        for tag in ["15", "25"]:
+        for tag in ["15", "24", "25", "27"]:
             check(op + tag, 0.501)
         for tag in [1, 2, 3, 5, 6, 7, 9]:
             check(op + "21." + str(tag), 0.001)
@@ -237,10 +237,12 @@ def compare(expected, actual):
             check(op + "2." + str(tag), 0.003)
         check(op + "29.1")
         check(op + "29.2")
-        if i in (3, 4, 6):
+        if i in (2, 3, 4, 5, 6):
             check(op + "29.7.1", 0.051)
             check(op + "29.7.2", 0.501)
-        elif i == 5:
+        if i == 5:
+            check(op + "29.5", 0.501)
+            check(op + "29.10", 0.011)
             check(op + "29.6.1", 0.001)
             check(op + "29.6.2", 0.501)
             check(op + "29.9", 0.501)

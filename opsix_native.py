@@ -5,6 +5,7 @@ including strings, duplicated fields and empty messages stay intact.
 
 from pathlib import Path
 import struct
+from opsix_designs import DESIGNS, PROCESSORS, extra_controls
 
 
 def var(n):
@@ -169,6 +170,9 @@ MODELS = {
         [(1, 3, 95), (2, 3, 80), (3, 5, 85), (5, 4, 80), (1, 6, 20), (4, 6, 85)],
     ),
 }
+for name, d in DESIGNS.items():
+    MODELS[name] = (d.tip, *d.upper, d.body, *PROCESSORS[d.processor][:2], d.sends)
+
 PREFIX = b"|Current Performance|Object|Tracks|0|Object|Program|Patches|0|Object|Voice|Oscillator|OPE"
 DEST = {
     11: ("Output Level", 1, "15"),
@@ -205,7 +209,7 @@ def integer(i):
     return param(i, True)
 
 
-def matrix(sends):
+def matrix(sends, outputs=(3, 4, 6)):
     # Each row is an input bus, preceded by its direct-output switch.
     lookup = {(dst, src): amt for src, dst, amt in sends}
     return pack(
@@ -213,7 +217,7 @@ def matrix(sends):
             (
                 10,
                 msg(
-                    integer(dst in (3, 4, 6)),
+                    integer(dst in outputs),
                     *[param(lookup.get((dst, src), 0)) for src in range(1, 7)],
                 ),
             )
@@ -222,10 +226,19 @@ def matrix(sends):
     )
 
 
+def resonance(value):
+    sign = value - 64
+    return 98.5 * sign / (abs(sign) + 1.6 + 0.006 * (64 - abs(sign)) ** 2)
+
+
 def operator(base, n, model, c, patches):
+    design = DESIGNS.get(model)
+    seed = design and n == 2 and design.waves[1][0] is None
     tip, coarse, fine, body, bridge, fx, _ = MODELS[model]
     mode = [0, 0, 5, 5, bridge, 5][n - 1]
-    is_comb = n in (3, 4, 6)
+    if seed:
+        mode = 5
+    is_comb = n in (3, 4, 6) or seed or (n == 5 and fx == 5)
 
     def mapped(dest, value, src, depth, existing=()):
         patches.append((18, mapping(n, dest, src)))
@@ -245,13 +258,15 @@ def operator(base, n, model, c, patches):
             if n == 1
             else 0.002 + 0.04 * (c[21] / 127) ** 2
         )
+        if design:
+            duration = round(0.004 + design.decay[n - 1] * (c[19 + n] / 127) ** 2, 3)
         decay = mapped(22, duration, VELOCITY, 0.35 if n == 1 else 0.2)
     else:
         decay = param(1)
     env = msg(
-        param(),
+        param(round(0.21 * (c[27] / 127) ** 2, 3) if design and n == 1 else 0),
         decay,
-        param(0 if n <= 2 else 100),
+        param(round(c[28] * 0.33) if design and n == 1 else 0 if n <= 2 else 100),
         param(0.04 if n <= 2 else 3),
         param(),
         param(10 if n <= 2 else 6),
@@ -268,10 +283,19 @@ def operator(base, n, model, c, patches):
             6: (L2, 4.5),
         }[n]
         tune = mapped(1, 0, source, amount, [20000, 20007])
+    ratio = {2: tip, 4: coarse}.get(n, 1)
+    tuning = fine if n == 4 else 1
+    if design:
+        if n == 5:
+            ratio = design.carrier
+        if n == 2 and not seed:
+            tuning = round(1 + (c[29] - 64) * 0.007, 2)
+        if n == (5 if bridge == 1 else 4):
+            tuning = round(tuning + (c[31] - 64) * min(0.004, (2 - tuning) / 63), 2)
     pitch = msg(
         integer(n != 6),
-        integer(2 * {2: tip, 4: coarse}.get(n, 1)),
-        param(fine if n == 4 else 1),
+        integer(2 * ratio),
+        param(tuning),
         None,
         param(body if n == 6 else 440),
         param(),
@@ -282,11 +306,22 @@ def operator(base, n, model, c, patches):
     effect = 5 if is_comb else fx if n == 5 else 1
     freq = fb = 0
     if is_comb:
-        cc, span = {3: (14, 6), 4: (16, 12), 6: (18, 16)}[n]
+        cc, span = {2: (29, 28), 3: (14, 6), 4: (16, 12), 5: (22, 32), 6: (18, 16)}[n]
         freq = span * (c[cc] - 64) / 64
-        # An impulse needs substantial recirculation even for short sounds.
-        sign = c[cc + 1] - 64
-        fb = 98.5 * sign / (abs(sign) + 1.6 + 0.006 * (64 - abs(sign)) ** 2)
+        fb = resonance(c[26 if n == 5 else cc + 1])
+    wave = 14
+    if n <= 2:
+        wave = 2 * (
+            (design.waves[n - 1][0] or 7)
+            if design
+            else (
+                {"Glass Tendons": 96, "Hollow Meteor": 97, "Chitin Drum": 11}[model]
+                if n == 1
+                else 9
+                if tip == 4
+                else 7
+            )
+        )
     pairs = [
         (0, 0),
         (0, 0),
@@ -299,6 +334,23 @@ def operator(base, n, model, c, patches):
         (0, 0),
         (0, 0),
     ]
+    if design and n == 5:
+        if fx == 3:
+            pairs[2] = (round((c[22] - 64) * 0.55, 1), round((c[26] - 64) * 1.22))
+        if fx == 4:
+            pairs[3] = (
+                round(0.002 + 0.194 * (c[22] / 127) ** 2, 3),
+                round(0.59 * c[26]),
+            )
+        if fx == 8:
+            pairs[7] = (round(2 + 14.5 * c[22] / 127, 2), round(3 + 21 * c[26] / 127))
+        if bridge == 1:
+            base = put(base, "24.1", param(round(c[26] * 100 / 127)))
+            base = put(base, "24.2", param(round(c[22] * 100 / 127)))
+        if bridge == 2:
+            base = put(base, "25.2", param(round((c[26] - 64) * 1.25)))
+    if design and n == 2 and not seed:
+        base = put(base, "27.1", param(round(c[30] * 0.57)))
     effects = msg(
         integer(2 * effect),
         param(0 if mode == 5 else 50),
@@ -309,23 +361,7 @@ def operator(base, n, model, c, patches):
         ("15", level),
         ("19", integer(mode * 2)),
         ("21", pitch),
-        (
-            "22",
-            msg(
-                integer(
-                    2
-                    * (
-                        {"Glass Tendons": 96, "Hollow Meteor": 97, "Chitin Drum": 11}[
-                            model
-                        ]
-                        if n == 1
-                        else 9
-                        if n == 2 and tip == 4
-                        else 7
-                    )
-                )
-            ),
-        ),
+        ("22", msg(integer(wave))),
         ("29", effects),
         ("30", param([55, 80, 0, 0, 0, 0][n - 1])),
     ]:
@@ -341,9 +377,11 @@ def export_program(model, c, name, slot=0):
 
     if model not in MODELS:
         raise ValueError("Choose a physical model first")
+    design = DESIGNS.get(model)
+    extras = extra_controls(design) if design else {}
     if not all(
         isinstance(c.get(k), int) and 0 <= c[k] <= 127
-        for k in [*range(14, 26), 71, 74, *range(102, 108)]
+        for k in [*range(14, 26), 71, 74, *range(102, 108), *extras]
     ):
         raise ValueError("Incomplete or out-of-range scene")
     if not (0 <= slot < 500):
@@ -357,11 +395,17 @@ def export_program(model, c, name, slot=0):
     b = put(b, "1", name)
     b = put(b, OSC + ".2", integer(80))
     b = put(b, OSC + ".9", pack([(8, 1)]))
-    b = put(b, OSC + ".4", matrix(MODELS[model][-1]))
+    sends = MODELS[model][-1]
+    if design:
+        sends = [
+            (src, dst, round(c[41 + i] * 100 / 127))
+            for i, (src, dst, _) in enumerate(sends)
+        ]
+    b = put(b, OSC + ".4", matrix(sends, design.outputs if design else (3, 4, 6)))
     for n in range(1, 7):
         b = put(b, OSC + f".1:{n}", operator(base, n, model, c, patches))
     b = put(b, "30.2", pack([(10, bytes([1, 16, 32]))] + patches + [(26, b"")] * 6))
-    for i, speed in enumerate([0.37, 0.071, 0.13], 4):
+    for i, speed in enumerate(design.rates if design else [0.37, 0.071, 0.13], 4):
         for root in [V + f".1.1:{i}", f"5:{i}"]:
             b = put(b, root + ".10.2", param(speed))
     b = put(b, V + ".4.12.1.2.1", struct.pack("<f", 72 + c[74] * 0.51))

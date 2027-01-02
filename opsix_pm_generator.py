@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Comb-resonator soundscape generator for the Korg opsix, played over MIDI.
 
-Send the three physical models directly to the opsix over USB networking
+Send the physical models directly to the opsix over USB networking
 on Windows. Live MIDI is separate. A saved-slot write needs explicit opt-in.
 
     pip install dearpygui mido pyzmq  # also python-rtmidi outside Windows
@@ -17,6 +17,7 @@ import random
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from opsix_designs import DESIGNS, PROCESSORS, extra_controls, evolve, guide
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "opsix_lib"))
@@ -59,6 +60,7 @@ class Engine:
     operators: tuple
     routing: str
     patches: tuple  # up to 12 Controls used as Virtual Patches
+    usb_controls: tuple = ()
 
 
 def comb(cc, op):
@@ -215,7 +217,7 @@ PROFILES = {
 
 def controls(engine):
     if engine in MODELS:
-        return list(MODELS[engine].patches) + [
+        return list(MODELS[engine].usb_controls or MODELS[engine].patches) + [
             c for c in COMMON if c.cc in (71, 74) or 102 <= c.cc <= 107
         ]
     return list(ENGINES[engine].patches) + [
@@ -401,6 +403,52 @@ MODELS = {
         "OP5 DRIVE AMT",
     ),
 }
+
+
+def experimental(d):
+    extra = extra_controls(d)
+    labels = {
+        14: "OP3 comb pitch",
+        15: "OP3 comb feedback",
+        16: "OP4 comb pitch",
+        17: "OP4 comb feedback",
+        18: "Body pitch",
+        19: "Body feedback",
+        20: "Contact length",
+        21: "Seed length" if d.waves[1][0] is None else "Tip length",
+        22: PROCESSORS[d.processor][2][0],
+        23: "Velocity bend",
+        24: "Sympathetic drift",
+        25: "Force to body",
+        **extra,
+    }
+    order = [
+        20,
+        21,
+        27,
+        28,
+        29,
+        30,
+        22,
+        26,
+        31,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        23,
+        24,
+        25,
+        *range(41, 41 + len(d.sends)),
+    ]
+    return Engine(
+        d.idea, (), d.gesture, (), tuple(Control(k, labels[k], 0, 127) for k in order)
+    )
+
+
+MODELS.update({name: experimental(d) for name, d in DESIGNS.items()})
 ENGINES = {**MODELS, **ENGINES}
 # Hardness, ring duration, mode separation, body share, polarity of each mode.
 MATERIALS = {
@@ -426,7 +474,9 @@ def model_scene(engine, rng, w, material):
         return 64 + signs[i] * round(24 + 36 * r - loss)
 
     # Anchor the fundamental. The upper mode and cavity move independently.
-    bridge = {"Glass Tendons": 80, "Hollow Meteor": 40, "Chitin Drum": 64}[engine]
+    bridge = {"Glass Tendons": 80, "Hollow Meteor": 40, "Chitin Drum": 64}.get(
+        engine, 64
+    )
     values = [
         64 + rng.uniform(-3, 3) * w,
         feedback(0, 0),
@@ -449,10 +499,14 @@ def model_scene(engine, rng, w, material):
     ]
     scene = dict(zip([*range(14, 26), *range(102, 108)], map(round, values)))
     scene.update({74: round(56 + 61 * h), 71: round(8 + 19 * s)})
+    if engine in DESIGNS:
+        return evolve(DESIGNS[engine], scene, rng, w, h, r, s, b)
     return scene
 
 
 def model_sheet(engine):
+    if engine in DESIGNS:
+        return guide(engine)
     e = MODELS[engine]
     lines = [
         engine,
@@ -592,6 +646,8 @@ def audition(path, scene, root=48, velocity=76, channel=0):
 
 
 def native_name(engine, material):
+    if engine in DESIGNS:
+        return DESIGNS[engine].short + " " + material
     return (
         {"Glass Tendons": "Glass", "Hollow Meteor": "Meteor", "Chitin Drum": "Chitin"}[
             engine
@@ -618,6 +674,8 @@ def native_bank(folder, seed=404, wildness=0.78):
 
 
 def display_sheet(model):
+    if model in DESIGNS:
+        return guide(model)
     if model not in MODELS:
         return setup_sheet(model)
     return (
@@ -638,14 +696,11 @@ def display_sheet(model):
         "Use the mod wheel for more of the pitched exciter.\n"
         "Three slow LFOs move the resonators and bridge.\n"
         "CC23 becomes velocity bend in the exported program.\n"
-        "For native playback, play keys directly on the synth.\n\n"
-        "Separate live MIDI workflow (optional)\n"
-        "CCs, Strike, Evolve and Drift use this manual mapping.\n\n"
-        + setup_sheet(model)
+        "Play keys directly on the synth. No mapping required.\n"
     )
 
 
-def start_usb_transfer(model, material, scene, slot=None):
+def start_usb_transfer(model, material, scene, slot=None, title=None):
     """Send an immutable scene snapshot in an independent USB worker."""
     import subprocess
     import secrets
@@ -658,8 +713,10 @@ def start_usb_transfer(model, material, scene, slot=None):
     app = Path(__file__).resolve().parent
     folder = app / "USB Exports"
     folder.mkdir(exist_ok=True)
-    title = native_name(model, material)
-    path = folder / (title + "-" + secrets.token_hex(4) + ".op6program")
+    title = title or native_name(model, material)
+    path = folder / (
+        native_name(model, material) + "-" + secrets.token_hex(4) + ".op6program"
+    )
     with path.open("xb") as f:
         f.write(export_program(model, scene, title, (slot or 1) - 1))
     cmd = [sys.executable, str(app / "opsix_usb.py"), "--program", str(path)]
@@ -708,9 +765,66 @@ def run_gui():
     def engine():
         return dpg.get_value("engine")
 
+    def diagram():
+        d = DESIGNS.get(engine())
+        if not d:
+            return
+        import math
+
+        # Horizontal signal flow. Long sends curve away from adjacent nodes.
+        order = {
+            "Vault": (1, 2, 3, 4, 5, 6),
+            "Notch": (1, 2, 5, 3, 4, 6),
+            "Ring": (1, 2, 3, 4, 5, 6),
+            "Clock": (1, 2, 5, 3, 4, 6),
+            "Reflection": (1, 2, 3, 5, 6, 4),
+            "Fold": (1, 2, 5, 3, 4, 6),
+        }[d.processor]
+        x = {op: 34 + i * 95 for i, op in enumerate(order)}
+        parent = "topology"
+        dpg.delete_item(parent, children_only=True)
+        for i, (src, dst, _) in enumerate(d.sends):
+            u, v = x[src], x[dst]
+            strength = state["scene"][41 + i] / 127
+            span = round((v - u) / 95)
+            offset = 0 if span == 1 else (-1 if src % 2 else 1) * (19 + span * 10)
+            angle = math.atan2(offset, (v - u) / 3)
+            dx, dy = math.cos(angle), math.sin(angle)
+            a = (u + dx * 19, 68 + dy * 19)
+            b = (v - dx * 21, 68 + dy * 21)
+            color = (
+                int(60 + 90 * strength),
+                int(73 + 148 * strength),
+                int(86 + 136 * strength),
+            )
+            dpg.draw_bezier_cubic(
+                a,
+                (u + (v - u) / 3, 68 + offset),
+                (v - (v - u) / 3, 68 + offset),
+                b,
+                color=color,
+                thickness=1 + strength * 2,
+                parent=parent,
+            )
+            dpg.draw_arrow(
+                b, (b[0] - dx * 8, b[1] + dy * 8), color=color, size=6, parent=parent
+            )
+        for n, pos in x.items():
+            color = (255, 188, 110) if n in d.outputs else (113, 221, 205)
+            dpg.draw_circle(
+                (pos, 68),
+                17,
+                color=color,
+                fill=(29, 40, 50),
+                thickness=2,
+                parent=parent,
+            )
+            dpg.draw_text((pos - 5, 57), str(n), color=color, size=18, parent=parent)
+
     def show_values():
         for cc, value in state["scene"].items():
             dpg.set_value(f"cc{cc}", value)
+        diagram()
 
     def stop_live():
         worker = state.pop("worker", None)
@@ -760,7 +874,7 @@ def run_gui():
         if engine() in MODELS and dpg.get_value("live_usb"):
             state["queued"] = (
                 engine(),
-                native_name(engine(), dpg.get_value("material")),
+                state.get("title") or native_name(engine(), dpg.get_value("material")),
                 dict(state["scene"]),
             )
 
@@ -785,6 +899,8 @@ def run_gui():
 
     def slider(_, value, cc):
         state["scene"][cc] = value
+        if 41 <= cc < 50:
+            diagram()
         dpg.set_value("drift", False)
         queue_live()
         if midi.out and live_cc():
@@ -792,20 +908,27 @@ def run_gui():
 
     def build_sliders():
         dpg.delete_item("sliders", children_only=True)
+        dpg.delete_item("coupling", children_only=True)
+        extended = engine() in DESIGNS
+        dpg.configure_item("network", show=extended)
+        dpg.configure_item("sheet", height=279 if extended else -30)
+        diagram()
         for c in controls(engine()):
             dpg.add_slider_int(
-                parent="sliders",
+                parent="coupling" if extended and 41 <= c.cc < 50 else "sliders",
                 tag=f"cc{c.cc}",
                 user_data=c.cc,
-                label=f"{c.label} (CC{c.cc})",
+                label=c.label if extended else f"{c.label} (CC{c.cc})",
                 min_value=0,
                 max_value=127,
-                width=220,
+                width=370 if extended and 41 <= c.cc < 50 else 220,
                 callback=slider,
                 default_value=state["scene"][c.cc],
             )
 
     def choose_engine(*_):
+        state.pop("title", None)
+        dpg.configure_item("syx_buttons", show=engine() in MODELS)
         notes_off()
         state["to"] = None
         dpg.configure_item("material", enabled=engine() in MODELS)
@@ -834,6 +957,7 @@ def run_gui():
         return generate(engine(), rng, dpg.get_value("wild"), dpg.get_value("material"))
 
     def new_scene(*_):
+        state.pop("title", None)
         dpg.set_value("drift", False)
         state["scene"] = target()
         show_values()
@@ -942,7 +1066,11 @@ def run_gui():
                 return
         try:
             state["transfer"] = start_usb_transfer(
-                engine(), dpg.get_value("material"), dict(state["scene"]), slot
+                engine(),
+                dpg.get_value("material"),
+                dict(state["scene"]),
+                slot,
+                state.get("title"),
             )
             state["transfer_start"] = time.monotonic()
             for tag in (
@@ -984,6 +1112,63 @@ def run_gui():
         for tag in ("usb_slot", "usb_replace"):
             dpg.enable_item(tag)
         status(message)
+
+    def open_patch(_, data):
+        try:
+            from opsix_files import recover
+
+            path = Path(data["file_path_name"])
+            with path.open("rb") as handle:
+                model, mat, scene, title = recover(handle.read(524289), MATERIALS)
+        except Exception as exc:
+            status(f"Cannot open Atlas patch. {exc}")
+            return
+        dpg.set_value("engine", model)
+        dpg.set_value("material", mat)
+        dpg.set_value("usb_replace", False)
+        choose_engine()
+        state.update(scene=scene, title=title)
+        show_values()
+        queue_live()
+        status(
+            f"Opened {title}. "
+            + (
+                "Queued for USB."
+                if dpg.get_value("live_usb")
+                else "Click Send to opsix to transfer."
+            )
+        )
+
+    def begin_syx(bank):
+        from opsix_files import dx_bank, archive
+
+        model, mat, scene = engine(), dpg.get_value("material"), dict(state["scene"])
+        name = native_name(model, mat)
+        if bank:
+            scenes = [(model, scene)] + [
+                (x["engine"], x["cc"]) for x in saved if x["engine"] in MODELS
+            ][:31]
+            variations = random.Random(rng.getrandbits(64))
+            while len(scenes) < 32:
+                scenes.append(
+                    (model, generate(model, variations, dpg.get_value("wild"), mat))
+                )
+            state["syx"] = dx_bank(scenes)
+        else:
+            state["syx"] = archive(model, mat, scene, state.get("title") or name)
+        dpg.configure_item(
+            "syx_dialog", default_filename=name + (" DX7-32" if bank else " Atlas")
+        )
+        dpg.show_item("syx_dialog")
+
+    def save_syx(_, data):
+        try:
+            path = Path(data["file_path_name"]).with_suffix(".syx")
+            with path.open("xb") as handle:
+                handle.write(state["syx"])
+            status(f"Saved {path.name}.")
+        except OSError as exc:
+            status(f"Cannot save SysEx. {exc}")
 
     def begin_native():
         dpg.set_value("drift", False)
@@ -1141,6 +1326,15 @@ def run_gui():
         default_filename="Comb Atlas",
     ):
         dpg.add_file_extension(".op6program")
+    with dpg.file_dialog(
+        show=False, callback=open_patch, tag="patch_dialog", width=760, height=470
+    ):
+        dpg.add_file_extension("Atlas patches{.op6program,.syx}")
+        dpg.add_file_extension(".*")
+    with dpg.file_dialog(
+        show=False, callback=save_syx, tag="syx_dialog", width=720, height=450
+    ):
+        dpg.add_file_extension(".syx")
     for tag, cb in (("save_dialog", export), ("load_dialog", load)):
         with dpg.file_dialog(
             directory_selector=False,
@@ -1181,7 +1375,7 @@ def run_gui():
             dpg.add_text("Default: edit buffer only. Replaces unsaved edits.")
         with dpg.group(horizontal=True):
             dpg.add_combo(
-                list(ENGINES),
+                list(MODELS),
                 default_value=first,
                 tag="engine",
                 label="Engine",
@@ -1276,24 +1470,55 @@ def run_gui():
         with dpg.group(horizontal=True):
             with dpg.child_window(tag="sliders", width=460, height=-30):
                 pass
-            dpg.add_input_text(
-                tag="sheet",
-                multiline=True,
-                readonly=True,
-                width=555,
-                height=-30,
-                default_value=display_sheet(first),
-            )
+            with dpg.group():
+                dpg.add_input_text(
+                    tag="sheet",
+                    multiline=True,
+                    readonly=True,
+                    width=555,
+                    height=-30,
+                    default_value=display_sheet(first),
+                )
+                with dpg.group(tag="network", show=False):
+                    dpg.add_text(
+                        "SIGNAL FLOW    /    Gold = direct outputs",
+                        color=(246, 190, 121),
+                    )
+                    dpg.add_drawlist(tag="topology", width=550, height=135)
+                    dpg.add_group(tag="coupling")
             with dpg.child_window(width=-1, height=-30):
+                dpg.add_text("Complete patches", color=(103, 214, 200))
+                dpg.add_button(
+                    label="Open .op6program / Atlas .syx",
+                    callback=lambda: dpg.show_item("patch_dialog"),
+                )
+                dpg.add_text("Live USB sends on open.")
+                with dpg.group(tag="syx_buttons"):
+                    dpg.add_button(
+                        label="Export Atlas .syx", callback=lambda: begin_syx(False)
+                    )
+                    dpg.add_text("Full patch. Reopen here for USB.")
+                    dpg.add_button(
+                        label="Export DX7 bank .syx", callback=lambda: begin_syx(True)
+                    )
+                    dpg.add_text("32 FM approximations only.")
+                dpg.add_separator()
+                dpg.add_checkbox(
+                    tag="legacy",
+                    label="Include MIDI-only templates",
+                    callback=lambda _, v: dpg.configure_item(
+                        "engine", items=list(ENGINES if v else MODELS)
+                    ),
+                )
                 dpg.add_text("Kept scenes")
                 dpg.add_listbox(
-                    [], tag="saved", num_items=18, width=-1, callback=recall
+                    [], tag="saved", num_items=11, width=-1, callback=recall
                 )
         dpg.add_text("Ready.", tag="status")
 
     build_sliders()
     dpg.create_viewport(
-        title="opsix | Exciter & Body | Live USB", width=1390, height=840
+        title="opsix | Comb Atlas | 9 models | Live USB", width=1390, height=895
     )
     dpg.setup_dearpygui()
     dpg.set_primary_window("main", True)

@@ -3,7 +3,7 @@ COMB ATLAS    /    Live USB edition
 1. Extract the entire generator ZIP. On Windows run Start.cmd.
    Requires Python with Dear PyGui. The bundled PyZMQ extension is
    for Windows x64 Python 3.12+ and was tested on Python 3.14.
-2. Connect the opsix over USB and select one of the first three models.
+2. Connect the opsix over USB and select one of the nine physical models.
    No MIDI port selection, Sound Librarian or Bonjour is needed.
 3. Live USB starts enabled. Launching connects without sending.
    Move a slider, click New scene, or enable Drift. The first edit
@@ -12,7 +12,7 @@ COMB ATLAS    /    Live USB edition
    in place. Use WRITE on the synth to keep a sound.
 
 Live USB targets only the edit buffer, even if a slot is selected.
-Only the three physical models support live USB. Use one generator
+All nine physical models support live USB. Use one generator
 window at a time. The worker keeps the newest pending edit, sends
 up to 30 updates per second and checks readback during movement and
 after you stop. Drift generates up to 20 updates per second. Dragging
@@ -24,7 +24,7 @@ current scene. If verification fails, check the status and toggle Live
 USB to reconnect. Panic also disables Live USB. Optional Auto CC (PM)
 is for manual MIDI mappings and switches off live USB.
 
-The three physical models passed edit-buffer tests on an original
+The nine physical models passed edit-buffer tests on an original
 opsix running 2.0.1 over Microsoft USB RNDIS. USB Backups contains
 the previous .performance edit at the first change of a session and
 any .op6program slot backups. USB Exports stores manual sends only.
@@ -58,13 +58,42 @@ path hits the 347 Hz body directly. Try 10 for negative feedback.
 The first membrane drives the second through a nonlinear bridge.
 The 151 Hz shell also receives part of the initial noise. Try 17.
 
-All three models have two brief exciters, three combs, a bridge,
-six operator envelopes, a user matrix and 12 internal Virtual Patches.
-Native scenes bake in the slider values. The Virtual Patches use
-velocity, the mod wheel and slow LFOs for continuing motion.
-CC23 becomes a velocity pitch offset instead of an EG3 transient.
-The exciters use pink, blue and white noise respectively. The other
-five engines remain MIDI-only.
+19-24   Cathedral Seed
+A noise burst drives five coupled combs. Raise 3 -> 6 to bypass the bridge.
+25-30   Tidal Lung
+Pink noise and a saw reed enter a phaser. Try holding Breath pressure up.
+31-36   Ion Choir
+Two strings meet at a ring modulator. Detune its carrier slowly.
+37-42   Fossil Clock
+A gated comb and stepped noise feed a decimator before the upper modes.
+43-48   Mirror Ice
+A delayed reflection feeds the body. Raise 6 -> 4 for a second path.
+49-54   Thorn Cello
+Sustain the noise bow and push the folded signal through the bridge.
+
+All nine models include six operators, the user matrix and 12 Virtual
+Patches. No hardware parameter setup is required. The six new models
+have routing sliders below their diagrams. The optional legacy templates
+are MIDI-only and require their own mapping. Leave them hidden for USB.
+
+Opening and exporting
+Open a Comb Atlas .op6program or Atlas .syx to recall one sound.
+With Live USB enabled, opening a patch replaces unsaved edits immediately.
+With Live USB off, use Send to opsix when ready. Open accepts programs
+matching this generator. Third-party programs and DX7 imports are outside
+its editor. For custom native names without a material suffix, the next
+random scene uses Frosted wire. Quantized native values recall one
+equivalent slider position. Use Atlas .syx to retain exact positions.
+
+Export Atlas .syx stores the whole native program and scene in a private
+7D SysEx envelope. Reopen it here. Do not send it with a MIDI utility.
+Export DX7 bank .syx creates a standard 4104-byte bank. Voice 1 is an FM
+interpretation of the current scene, followed by kept native scenes in
+order and variations to fill 32 voices. No combs, user matrix or virtual
+patches survive DX7 conversion. The generator never sends a DX7 bank.
+Back up your sounds before using a bank importer.
+DX7 format reference
+https://raw.githubusercontent.com/francoiswnel/DX7Dump/master/sysex-format.txt
 
 For another bank use a new folder:
 python opsix_pm_generator.py --bank "New Atlas" --seed 123 --wildness 0.9
